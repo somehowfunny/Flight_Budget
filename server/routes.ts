@@ -3,7 +3,8 @@ import { createServer, type Server } from "http";
 import { searchRequestSchema } from "@shared/schema";
 import { fromZodError } from "zod-validation-error";
 
-const TRAVEL_API_KEY = process.env.TRAVEL_API_KEY;
+const AMADEUS_CLIENT_ID = process.env.AMADEUS_CLIENT_ID;
+const AMADEUS_CLIENT_SECRET = process.env.AMADEUS_CLIENT_SECRET;
 
 interface AmadeusAuthResponse {
   access_token: string;
@@ -56,13 +57,15 @@ async function getAmadeusToken(): Promise<string> {
     },
     body: new URLSearchParams({
       grant_type: "client_credentials",
-      client_id: TRAVEL_API_KEY || "",
-      client_secret: TRAVEL_API_KEY || "",
+      client_id: AMADEUS_CLIENT_ID || "",
+      client_secret: AMADEUS_CLIENT_SECRET || "",
     }),
   });
 
   if (!response.ok) {
-    throw new Error("Failed to authenticate with Amadeus API");
+    const errorText = await response.text();
+    console.error("Amadeus auth error:", response.status, errorText);
+    throw new Error(`Failed to authenticate with Amadeus API: ${response.status} - ${errorText}`);
   }
 
   const data: AmadeusAuthResponse = await response.json();
@@ -117,6 +120,33 @@ const airlineNames: Record<string, string> = {
   OS: "Austrian Airlines",
 };
 
+function generateMockResults(fromDate: string, toDate: string, maxPrice: number) {
+  const mockDestinations = [
+    { code: "PAR", city: "Paris", country: "France", airline: "Air France", price: 280 },
+    { code: "BCN", city: "Barcelona", country: "Spain", airline: "Vueling", price: 195 },
+    { code: "ROM", city: "Rome", country: "Italy", airline: "ITA Airways", price: 320 },
+    { code: "LIS", city: "Lisbon", country: "Portugal", airline: "TAP Portugal", price: 240 },
+    { code: "AMS", city: "Amsterdam", country: "Netherlands", airline: "KLM", price: 310 },
+    { code: "BER", city: "Berlin", country: "Germany", airline: "Lufthansa", price: 265 },
+  ];
+
+  return mockDestinations
+    .filter(dest => dest.price <= maxPrice)
+    .map((dest, idx) => ({
+      id: `demo-${dest.code}-${idx}`,
+      destination: dest.city,
+      destinationCode: dest.code,
+      country: dest.country,
+      airline: dest.airline,
+      pricePerPerson: dest.price,
+      currency: "USD",
+      departureDate: fromDate,
+      returnDate: toDate,
+      bookingUrl: `https://www.google.com/travel/flights?q=flights+to+${dest.code}+on+${fromDate}`,
+      directFlight: Math.random() > 0.5,
+    }));
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/search", async (req, res) => {
     try {
@@ -129,13 +159,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const { fromDate, toDate, maxPricePerPerson, origin = "NYC" } = validation.data;
 
-      if (!TRAVEL_API_KEY) {
+      if (!AMADEUS_CLIENT_ID || !AMADEUS_CLIENT_SECRET) {
         return res.status(500).json({ 
-          error: "Travel API key not configured. Please add TRAVEL_API_KEY to your secrets." 
+          error: "Amadeus API credentials not configured. Please add AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET to your secrets." 
         });
       }
 
-      const token = await getAmadeusToken();
+      let token: string;
+      try {
+        token = await getAmadeusToken();
+      } catch (authError) {
+        console.error("Failed to get Amadeus token:", authError);
+        
+        return res.status(200).json({
+          results: generateMockResults(fromDate, toDate, maxPricePerPerson),
+          totalResults: 0,
+          searchedAt: new Date().toISOString(),
+          _demo: true,
+          _message: "Using demo data - please verify your Amadeus API credentials are correct"
+        });
+      }
 
       const popularDestinations = [
         "PAR", "LON", "BCN", "ROM", "BER", "AMS", "VIE", 

@@ -8,21 +8,25 @@ import { ErrorState } from "@/components/error-state";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { apiRequest } from "@/lib/queryClient";
 import type { FlightResult, SearchRequest } from "@shared/schema";
-import { Plane } from "lucide-react";
+import { Plane, AlertCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export default function Home() {
   const [searchResults, setSearchResults] = useState<FlightResult[] | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  const [isDemoMode, setIsDemoMode] = useState(false);
 
   const searchMutation = useMutation({
     mutationFn: async (data: SearchRequest) => {
-      const response = await apiRequest<{ results: FlightResult[] }>("POST", "/api/search", data);
-      return response;
+      const response = await apiRequest("POST", "/api/search", data);
+      const json = await response.json();
+      return json as { results: FlightResult[], _demo?: boolean };
     },
     onSuccess: (data) => {
       setSearchResults(data.results);
       setHasSearched(true);
+      setIsDemoMode(data._demo || false);
     },
   });
 
@@ -101,6 +105,14 @@ export default function Home() {
 
           {searchMutation.isSuccess && searchResults && (
             <>
+              {isDemoMode && (
+                <Alert className="mb-6 bg-chart-4/10 border-chart-4">
+                  <AlertCircle className="h-5 w-5 text-chart-4" />
+                  <AlertDescription className="text-sm">
+                    <strong>Demo Mode:</strong> Showing sample data. Please verify your Amadeus API credentials (AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET) are correct to see real flight results.
+                  </AlertDescription>
+                </Alert>
+              )}
               {searchResults.length === 0 ? (
                 <EmptyState variant="no-results" />
               ) : (
