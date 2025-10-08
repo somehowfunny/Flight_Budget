@@ -1,15 +1,219 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
-import { storage } from "./storage";
+import { searchRequestSchema } from "@shared/schema";
+import { fromZodError } from "zod-validation-error";
+
+const TRAVEL_API_KEY = process.env.TRAVEL_API_KEY;
+
+interface AmadeusAuthResponse {
+  access_token: string;
+  expires_in: number;
+}
+
+interface AmadeusFlightOffer {
+  id: string;
+  source: string;
+  price: {
+    total: string;
+    currency: string;
+  };
+  itineraries: Array<{
+    segments: Array<{
+      departure: {
+        iataCode: string;
+        at: string;
+      };
+      arrival: {
+        iataCode: string;
+        at: string;
+      };
+      carrierCode: string;
+      number: string;
+    }>;
+  }>;
+}
+
+interface AmadeusLocation {
+  iataCode: string;
+  name: string;
+  address: {
+    cityName: string;
+    countryName: string;
+  };
+}
+
+let cachedToken: { token: string; expiresAt: number } | null = null;
+
+async function getAmadeusToken(): Promise<string> {
+  if (cachedToken && cachedToken.expiresAt > Date.now()) {
+    return cachedToken.token;
+  }
+
+  const response = await fetch("https://test.api.amadeus.com/v1/security/oauth2/token", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: TRAVEL_API_KEY || "",
+      client_secret: TRAVEL_API_KEY || "",
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error("Failed to authenticate with Amadeus API");
+  }
+
+  const data: AmadeusAuthResponse = await response.json();
+  cachedToken = {
+    token: data.access_token,
+    expiresAt: Date.now() + (data.expires_in - 60) * 1000,
+  };
+
+  return cachedToken.token;
+}
+
+async function getLocationDetails(iataCode: string, token: string): Promise<AmadeusLocation | null> {
+  try {
+    const response = await fetch(
+      `https://test.api.amadeus.com/v1/reference-data/locations?keyword=${iataCode}&subType=CITY,AIRPORT`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (!response.ok) return null;
+
+    const data = await response.json();
+    return data.data?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+const airlineNames: Record<string, string> = {
+  AA: "American Airlines",
+  BA: "British Airways",
+  LH: "Lufthansa",
+  AF: "Air France",
+  KL: "KLM",
+  IB: "Iberia",
+  VY: "Vueling",
+  FR: "Ryanair",
+  U2: "easyJet",
+  DL: "Delta Air Lines",
+  UA: "United Airlines",
+  EK: "Emirates",
+  QR: "Qatar Airways",
+  SQ: "Singapore Airlines",
+  TK: "Turkish Airlines",
+  EI: "Aer Lingus",
+  W6: "Wizz Air",
+  TP: "TAP Portugal",
+  AZ: "ITA Airways",
+  OS: "Austrian Airlines",
+};
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // put application routes here
-  // prefix all routes with /api
+  app.post("/api/search", async (req, res) => {
+    try {
+      const validation = searchRequestSchema.safeParse(req.body);
+      
+      if (!validation.success) {
+        const errorMessage = fromZodError(validation.error).message;
+        return res.status(400).json({ error: errorMessage });
+      }
 
-  // use storage to perform CRUD operations on the storage interface
-  // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
+      const { fromDate, toDate, maxPricePerPerson, origin = "NYC" } = validation.data;
+
+      if (!TRAVEL_API_KEY) {
+        return res.status(500).json({ 
+          error: "Travel API key not configured. Please add TRAVEL_API_KEY to your secrets." 
+        });
+      }
+
+      const token = await getAmadeusToken();
+
+      const popularDestinations = [
+        "PAR", "LON", "BCN", "ROM", "BER", "AMS", "VIE", 
+        "LIS", "MAD", "DUB", "PRG", "ATH", "IST"
+      ];
+
+      const searchPromises = popularDestinations.map(async (destination) => {
+        try {
+          const url = new URL("https://test.api.amadeus.com/v2/shopping/flight-offers");
+          url.searchParams.append("originLocationCode", origin);
+          url.searchParams.append("destinationLocationCode", destination);
+          url.searchParams.append("departureDate", fromDate);
+          url.searchParams.append("returnDate", toDate);
+          url.searchParams.append("adults", "1");
+          url.searchParams.append("max", "3");
+          url.searchParams.append("currencyCode", "USD");
+
+          const response = await fetch(url.toString(), {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+
+          if (!response.ok) {
+            return [];
+          }
+
+          const data = await response.json();
+          const offers: AmadeusFlightOffer[] = data.data || [];
+
+          const locationDetails = await getLocationDetails(destination, token);
+
+          return offers
+            .filter((offer) => parseFloat(offer.price.total) <= maxPricePerPerson)
+            .map((offer) => {
+              const outbound = offer.itineraries[0]?.segments[0];
+              const returnFlight = offer.itineraries[1]?.segments[0];
+              const carrierCode = outbound?.carrierCode || "XX";
+
+              return {
+                id: offer.id,
+                destination: locationDetails?.address?.cityName || destination,
+                destinationCode: destination,
+                country: locationDetails?.address?.countryName || "Unknown",
+                airline: airlineNames[carrierCode] || carrierCode,
+                pricePerPerson: parseFloat(offer.price.total),
+                currency: offer.price.currency,
+                departureDate: fromDate,
+                returnDate: toDate,
+                bookingUrl: `https://www.google.com/travel/flights?q=flights+from+${origin}+to+${destination}+on+${fromDate}`,
+                outboundFlightNumber: outbound ? `${outbound.carrierCode}${outbound.number}` : undefined,
+                returnFlightNumber: returnFlight ? `${returnFlight.carrierCode}${returnFlight.number}` : undefined,
+                directFlight: offer.itineraries[0]?.segments?.length === 1,
+              };
+            });
+        } catch {
+          return [];
+        }
+      });
+
+      const resultsArrays = await Promise.all(searchPromises);
+      const allResults = resultsArrays.flat();
+
+      const sortedResults = allResults.sort((a, b) => a.pricePerPerson - b.pricePerPerson);
+
+      res.json({
+        results: sortedResults,
+        totalResults: sortedResults.length,
+        searchedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error("Search error:", error);
+      res.status(500).json({ 
+        error: error instanceof Error ? error.message : "Failed to search flights. Please try again." 
+      });
+    }
+  });
 
   const httpServer = createServer(app);
-
   return httpServer;
 }
