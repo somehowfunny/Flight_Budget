@@ -167,7 +167,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let token: string;
       try {
+        console.log("Attempting to authenticate with Amadeus...");
+        console.log("Client ID configured:", !!AMADEUS_CLIENT_ID, "length:", AMADEUS_CLIENT_ID?.length);
+        console.log("Client Secret configured:", !!AMADEUS_CLIENT_SECRET, "length:", AMADEUS_CLIENT_SECRET?.length);
         token = await getAmadeusToken();
+        console.log("Successfully authenticated with Amadeus");
       } catch (authError) {
         console.error("Failed to get Amadeus token:", authError);
         
