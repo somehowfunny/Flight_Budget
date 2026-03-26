@@ -157,7 +157,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: errorMessage });
       }
 
-      const { fromDate, toDate, maxPricePerPerson, origin = "NYC" } = validation.data;
+      const { fromDate, toDate, maxPricePerPerson, origins = ["VIE"] } = validation.data;
 
       if (!AMADEUS_CLIENT_ID || !AMADEUS_CLIENT_SECRET) {
         return res.status(500).json({ 
@@ -167,11 +167,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       let token: string;
       try {
-        console.log("Attempting to authenticate with Amadeus...");
-        console.log("Client ID configured:", !!AMADEUS_CLIENT_ID, "length:", AMADEUS_CLIENT_ID?.length);
-        console.log("Client Secret configured:", !!AMADEUS_CLIENT_SECRET, "length:", AMADEUS_CLIENT_SECRET?.length);
         token = await getAmadeusToken();
-        console.log("Successfully authenticated with Amadeus");
       } catch (authError) {
         console.error("Failed to get Amadeus token:", authError);
         
@@ -185,11 +181,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const popularDestinations = [
-        "PAR", "LON", "BCN", "ROM", "BER", "AMS", "VIE", 
+        "PAR", "LON", "BCN", "ROM", "BER", "AMS",
         "LIS", "MAD", "DUB", "PRG", "ATH", "IST"
       ];
 
-      const searchPromises = popularDestinations.map(async (destination) => {
+      // Search each origin → destination pair in parallel
+      const searchPairs: { origin: string; destination: string }[] = [];
+      for (const origin of origins) {
+        for (const destination of popularDestinations) {
+          // Skip if origin and destination are the same airport/city area
+          if (origin !== destination) {
+            searchPairs.push({ origin, destination });
+          }
+        }
+      }
+
+      const searchPromises = searchPairs.map(async ({ origin, destination }) => {
         try {
           const url = new URL("https://test.api.amadeus.com/v2/shopping/flight-offers");
           url.searchParams.append("originLocationCode", origin);
@@ -223,7 +230,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
               const carrierCode = outbound?.carrierCode || "XX";
 
               return {
-                id: offer.id,
+                id: `${origin}-${offer.id}`,
                 destination: locationDetails?.address?.cityName || destination,
                 destinationCode: destination,
                 country: locationDetails?.address?.countryName || "Unknown",
@@ -236,6 +243,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                 outboundFlightNumber: outbound ? `${outbound.carrierCode}${outbound.number}` : undefined,
                 returnFlightNumber: returnFlight ? `${returnFlight.carrierCode}${returnFlight.number}` : undefined,
                 directFlight: offer.itineraries[0]?.segments?.length === 1,
+                originCode: origin,
               };
             });
         } catch {
@@ -246,7 +254,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const resultsArrays = await Promise.all(searchPromises);
       const allResults = resultsArrays.flat();
 
-      const sortedResults = allResults.sort((a, b) => a.pricePerPerson - b.pricePerPerson);
+      // Deduplicate: for each destination keep the cheapest offer across all origins
+      const bestByDestination = new Map<string, typeof allResults[0]>();
+      for (const result of allResults) {
+        const key = result.destinationCode;
+        const existing = bestByDestination.get(key);
+        if (!existing || result.pricePerPerson < existing.pricePerPerson) {
+          bestByDestination.set(key, result);
+        }
+      }
+
+      const sortedResults = Array.from(bestByDestination.values())
+        .sort((a, b) => a.pricePerPerson - b.pricePerPerson);
 
       res.json({
         results: sortedResults,

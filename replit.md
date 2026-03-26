@@ -81,6 +81,8 @@ Preferred communication style: Simple, everyday language.
   - Flight offers search endpoint
   - Location/airport data lookup
   - Credentials managed via environment variables (AMADEUS_CLIENT_ID, AMADEUS_CLIENT_SECRET)
+  - Searches all selected departure airports × popular destinations in parallel
+  - Deduplicates results by destination keeping the cheapest offer across origins
 
 **Database Services:**
 - Neon Serverless PostgreSQL

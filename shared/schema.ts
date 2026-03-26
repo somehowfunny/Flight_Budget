@@ -21,7 +21,7 @@ export const searchRequestSchema = z.object({
   fromDate: z.string(),
   toDate: z.string(),
   maxPricePerPerson: z.number().positive(),
-  origin: z.string().optional(),
+  origins: z.array(z.string()).min(1).optional(),
 });
 
 export type SearchRequest = z.infer<typeof searchRequestSchema>;
@@ -40,6 +40,7 @@ export const flightResultSchema = z.object({
   outboundFlightNumber: z.string().optional(),
   returnFlightNumber: z.string().optional(),
   directFlight: z.boolean().optional(),
+  originCode: z.string().optional(),
 });
 
 export type FlightResult = z.infer<typeof flightResultSchema>;
